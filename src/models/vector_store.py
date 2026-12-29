@@ -1,12 +1,13 @@
-import hashlib
-import math
+from functools import lru_cache
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, PointStruct, VectorParams
+from sentence_transformers import SentenceTransformer
 from configs.settings import settings
 
-VECTOR_DIM = 128
+MODEL_NAME = "all-MiniLM-L6-v2"
+VECTOR_SIZE = 384
 
-SEED_FACT_CHECKS = [
+SEED_CLAIMS = [
     {
         "id": 1,
         "claim": "Central bank froze all bank accounts tonight",
@@ -21,39 +22,33 @@ SEED_FACT_CHECKS = [
     },
     {
         "id": 3,
-        "claim": "Salt drink cures viral respiratory infection overnight",
+        "claim": "Miracle herbal tea cures viral infections overnight",
         "verdict": "FALSE_HEALTH_CLAIM",
-        "source": "Public Health Bulletin",
+        "source": "Public Health Verification Unit",
     },
 ]
 
 
-def embed_text(text: str, dim: int = VECTOR_DIM) -> list[float]:
-    vec = [0.0] * dim
-    tokens = [tok.strip(".,!?:;\"'()").lower() for tok in text.split() if tok.strip()]
-    if not tokens:
-        return vec
-    for tok in tokens:
-        digest = hashlib.blake2b(tok.encode("utf-8"), digest_size=16).digest()
-        idx = int.from_bytes(digest[:4], "little") % dim
-        sign = 1.0 if (digest[4] % 2 == 0) else -1.0
-        vec[idx] += sign
-    norm = math.sqrt(sum(x * x for x in vec))
-    if norm > 0:
-        vec = [x / norm for x in vec]
-    return vec
+@lru_cache(maxsize=1)
+def get_embedder() -> SentenceTransformer:
+    return SentenceTransformer(MODEL_NAME)
 
 
-def init_and_seed_qdrant() -> list:
+def embed_text(text: str) -> list[float]:
+    model = get_embedder()
+    vector = model.encode(text, normalize_embeddings=True)
+    return vector.tolist()
+
+
+def seed_fact_check_collection() -> None:
     client = QdrantClient(host=settings.qdrant_host, port=settings.qdrant_port)
     collection_name = settings.qdrant_collection
 
-    existing = [c.name for c in client.get_collections().collections]
-    if collection_name not in existing:
-        client.create_collection(
-            collection_name=collection_name,
-            vectors_config=VectorParams(size=VECTOR_DIM, distance=Distance.COSINE),
-        )
+    # Recreate collection to match the 384-dim sentence-transformers vector size
+    client.recreate_collection(
+        collection_name=collection_name,
+        vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
+    )
 
     points = [
         PointStruct(
@@ -65,20 +60,23 @@ def init_and_seed_qdrant() -> list:
                 "source": item["source"],
             },
         )
-        for item in SEED_FACT_CHECKS
+        for item in SEED_CLAIMS
     ]
     client.upsert(collection_name=collection_name, points=points)
+    print(f"Seeded {len(points)} claims into '{collection_name}' using {MODEL_NAME} ({VECTOR_SIZE}-dim).")
 
-    query_vec = embed_text("Bank accounts frozen by central bank tonight")
-    response = client.query_points(
+    # Quick semantic search sanity check (paraphrased query!)
+    query = "Authorities shutting down customer savings accounts immediately"
+    resp = client.query_points(
         collection_name=collection_name,
-        query=query_vec,
+        query=embed_text(query),
         limit=2,
     )
-    return response.points
+    print(f"\nSanity check query: '{query}'")
+    for pt in resp.points:
+        print(f"  id={pt.id} | score={pt.score:.4f} | payload={pt.payload}")
+    client.close()
 
 
 if __name__ == "__main__":
-    hits = init_and_seed_qdrant()
-    for hit in hits:
-        print(f"id={hit.id} | score={hit.score:.4f} | payload={hit.payload}")
+    seed_fact_check_collection()
