@@ -1,39 +1,82 @@
 services:
-  redpanda:
-    image: docker.redpanda.com/redpandadata/redpanda:latest
-    container_name: triage-redpanda
-    command:
-      - redpanda
-      - start
-      - --overprovisioned
-      - --smp 1
-      - --memory 512M
-      - --node-id 0
-      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
-      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
-    ports:
-      - "19092:19092"
-
   postgres:
     image: postgres:16-alpine
     container_name: triage-postgres
     environment:
-      POSTGRES_USER: triage_user
-      POSTGRES_PASSWORD: triage_password
-      POSTGRES_DB: triage_db
+      POSTGRES_USER: ${POSTGRES_USER:-triage_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-triage_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-triage_db}
     ports:
-      - "5433:5432"
+      - "5432:5432"
     volumes:
-      - triage_pg_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-triage_user} -d ${POSTGRES_DB:-triage_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   qdrant:
     image: qdrant/qdrant:latest
     container_name: triage-qdrant
     ports:
       - "6333:6333"
+      - "6334:6334"
     volumes:
-      - triage_qdrant_data:/qdrant/storage
+      - qdrant_data:/qdrant/storage
+
+  redpanda:
+    image: redpandadata/redpanda:latest
+    container_name: triage-redpanda
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=PLAINTEXT://0.0.0.0:9092,OUTSIDE://0.0.0.0:19092
+      - --advertise-kafka-addr=PLAINTEXT://redpanda:9092,OUTSIDE://localhost:19092
+    ports:
+      - "19092:19092"
+      - "9092:9092"
+
+  api:
+    build: .
+    container_name: triage-api
+    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-triage_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-triage_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-triage_db}
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: 6333
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      redpanda:
+        condition: service_started
+
+  dashboard:
+    build: .
+    container_name: triage-dashboard
+    command: streamlit run src/dashboard/app.py --server.port=8501 --server.address=0.0.0.0
+    ports:
+      - "8501:8501"
+    environment:
+      TRIAGE_API_URL: http://api:8000
+    depends_on:
+      - api
 
 volumes:
-  triage_pg_data:
-  triage_qdrant_data:
+  postgres_data:
+  qdrant_data:
