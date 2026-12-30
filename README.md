@@ -1,22 +1,46 @@
 # Real-Time Misinformation & Crisis Triage System
 
-An event-driven, real-time misinformation detection and crisis triage pipeline combining **Redpanda/Kafka**, **PostgreSQL**, **Qdrant (RAG similarity lookup)**, **burst detection analytics**, and a **FastAPI** service layer.
+An end-to-end streaming data pipeline that ingests social media crisis events, performs semantic RAG fact-check matching, detects platform activity bursts, persists triage assessments, and exposes real-time analytics via FastAPI and Streamlit.
 
-## Architecture Overview
+## Architecture & Tech Stack
+- **Streaming:** Redpanda (Kafka-compatible broker)
+- **Storage & Lineage:** PostgreSQL
+- **Vector Search (RAG):** Qdrant with `sentence-transformers` (`all-MiniLM-L6-v2`, 384-dim embeddings)
+- **API Layer:** FastAPI (`/health`, `/summary`, `/alerts`)
+- **Dashboard:** Streamlit live monitoring UI
+- **Containerization:** Docker & Docker Compose
 
-1. **Ingestion (`src/ingestion/producer.py`):** Streams social/news events to the `raw_social_events` topic.
-2. **Triage & RAG Consumer (`src/ingestion/consumer.py`):** Consumes raw events, queries Qdrant (`fact_check_claims`) for semantic/lexical claim similarity, computes risk scores (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`), and persists lineage in PostgreSQL (`social_events` and `triage_assessments`).
-3. **Alert Routing (`src/processing/alert_publisher.py`, `src/processing/alert_consumer.py`):** Uses PostgreSQL `DISTINCT ON` to fetch each event's latest assessment, publishes `HIGH`/`CRITICAL` alerts to `triage_alerts`, and consumes alerts downstream.
-4. **Analytics (`src/analytics/burst_detector.py`, `src/analytics/triage_summary.py`):** Detects time-windowed platform risk bursts and generates summary reports.
-5. **REST API (`src/api/main.py`):** Exposes `/health`, `/summary`, and `/alerts` endpoints via FastAPI.
+## Quick Start (Docker Compose)
 
-## Quick Start
+Run the full stack (`postgres`, `qdrant`, `redpanda`, `api`, `dashboard`) with a single command:
 
-1. Initialize PostgreSQL schema: `python3 -m src.processing.init_db`
-2. Seed Qdrant fact-check collection: `python3 -m src.models.vector_store`
-3. Produce sample events: `python3 -m src.ingestion.producer`
-4. Run RAG-enabled consumer: `python3 -m src.ingestion.consumer`
-5. Publish high-severity alerts: `python3 -m src.processing.alert_publisher`
-6. Consume alerts: `python3 -m src.processing.alert_consumer`
-7. Run summary analytics: `python3 -m src.analytics.triage_summary`
-8. Start the API: `uvicorn src.api.main:app --host 127.0.0.1 --port 8000 --reload`
+```bash
+docker compose up --build -d
+```
+
+- **FastAPI Docs:** `http://localhost:8000/docs`
+- **Streamlit Dashboard:** `http://localhost:8501`
+- **Qdrant Dashboard:** `http://localhost:6333/dashboard`
+
+## Local Development
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# 1. Seed Qdrant with semantic fact-check claims
+python3 -m src.models.vector_store
+
+# 2. Start FastAPI backend
+uvicorn src.api.main:app --host 127.0.0.1 --port 8000 --reload
+
+# 3. Start Streamlit dashboard (in another terminal)
+streamlit run src/dashboard/app.py
+```
+
+## Key Features
+- Real-time streaming ingestion and automated crisis triage
+- Semantic similarity search against verified fact-check claims
+- Sliding-window platform burst detection analytics
+- REST API and interactive dashboard for monitoring `HIGH` and `CRITICAL` alerts
