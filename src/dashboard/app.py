@@ -84,3 +84,53 @@ else:
                 st.write(f"**Model Version:** `{alert.get('model_version')}` | **Assessed At:** `{alert.get('assessed_at')}`")
     else:
         st.info("No HIGH or CRITICAL alerts found.")
+
+
+st.divider()
+st.subheader("Quick Claim Tester (Semantic RAG)")
+st.caption("Test any claim against Qdrant fact_check_claims embeddings without altering live streaming metrics.")
+claim_input = st.text_area(
+    "Enter a claim or crisis post to check similarity",
+    placeholder="Example: Authorities shutting down customer savings accounts immediately",
+    height=80,
+)
+if st.button("Check Claim Similarity"):
+    if not claim_input.strip():
+        st.warning("Please enter a claim first.")
+    else:
+        try:
+            import os
+            from qdrant_client import QdrantClient
+            from sentence_transformers import SentenceTransformer
+
+            qdrant_host = os.getenv("QDRANT_HOST", "qdrant")
+            qdrant_port = int(os.getenv("QDRANT_PORT", "6333"))
+            model_name = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+            collection_name = os.getenv("QDRANT_COLLECTION", "fact_check_claims")
+
+            @st.cache_resource
+            def _load_rag_resources(m_name: str, q_host: str, q_port: int):
+                return SentenceTransformer(m_name), QdrantClient(host=q_host, port=q_port)
+
+            model, client = _load_rag_resources(model_name, qdrant_host, qdrant_port)
+            vec = model.encode(claim_input.strip()).tolist()
+
+            if not client.collection_exists(collection_name=collection_name):
+                st.info(f"Collection '{collection_name}' not found yet.")
+            else:
+                if hasattr(client, "query_points"):
+                    res = client.query_points(collection_name=collection_name, query=vec, limit=3)
+                    hits = getattr(res, "points", res)
+                else:
+                    hits = client.search(collection_name=collection_name, query_vector=vec, limit=3)
+
+                if not hits:
+                    st.info("No matching fact-check claims found.")
+                else:
+                    for idx, hit in enumerate(hits, start=1):
+                        score = getattr(hit, "score", 0.0)
+                        payload = getattr(hit, "payload", {}) or {}
+                        st.markdown(f"**Match #{idx}** — Similarity Score: `{score:.4f}`")
+                        st.json(payload)
+        except Exception as exc:
+            st.error(f"Could not run claim check: {exc}")
