@@ -45,7 +45,9 @@ def seed_fact_check_collection() -> None:
     collection_name = settings.qdrant_collection
 
     # Recreate collection to match the 384-dim sentence-transformers vector size
-    client.recreate_collection(
+    if client.collection_exists(collection_name=collection_name):
+        client.delete_collection(collection_name=collection_name)
+    client.create_collection(
         collection_name=collection_name,
         vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
     )
